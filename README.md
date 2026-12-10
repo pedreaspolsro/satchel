@@ -63,7 +63,8 @@ still launches a profile immediately with its defaults.
 
 Tick **Resume** to continue an existing Claude session instead of starting a new one: the Label
 field then names the session to resume (with suggestions from every session Satchel remembers —
-picking one also brings its folder along). A remembered name resumes precisely by session id;
+picking one also brings its folder along; if that folder is gone — a removed git worktree, say —
+the folder the conversation was started in is used instead). A remembered name resumes precisely by session id;
 an unknown name is handed to `claude --resume "<name>"`, which matches Claude's own session titles;
 an empty name opens Claude's interactive session picker in the new window. A name that is already
 open in a window is refused — focus that window instead. Resume only works with profiles whose

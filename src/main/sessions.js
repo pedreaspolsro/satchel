@@ -9,6 +9,7 @@
 const { EventEmitter } = require('events');
 const crypto = require('crypto');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { isAlive, expandHome, statusFromTitle, cleanTitle, gridLayout, cascadeLayout } = require('./util');
 const { EVENTS_FILE } = require('./config');
@@ -296,7 +297,9 @@ class SessionManager extends EventEmitter {
     } else if (this.config.nameClaudeSession !== false) {
       command = withSessionName(command, label);
     }
-    const dir = expandHome(cwd || (target && target.cwd) || p.cwd || '~');
+    let want = cwd || (target && target.cwd) || '';
+    if (target) want = this._resumeDir(want, target.sessionId) || want;
+    const dir = expandHome(want || p.cwd || '~');
     if (!fs.existsSync(dir)) throw new Error(`Folder does not exist: ${dir}`);
     const s = this._spawn(p, dir, label, command, {
       // Pre-seed identity from the remembered session so grouping/naming apply immediately.
@@ -394,7 +397,7 @@ class SessionManager extends EventEmitter {
     else if (/^claude(\s|$)/.test(command) && (elsewhere || !rec.claude)) command = ''; // same account, plain shell
     else if (this.config.nameClaudeSession !== false) command = withSessionName(command, rec.label);
     const want = rec.cwd ? expandHome(rec.cwd) : null;
-    const dir = want && fs.existsSync(want) ? want : expandHome(p.cwd || '~');
+    const dir = (resumeId ? this._resumeDir(want, resumeId) : (want && fs.existsSync(want) ? want : null)) || expandHome(p.cwd || '~');
     const s = this._spawn(p, dir, rec.label, command, {
       group: rec.group || p.group || this.config.defaultGroup, groupLocked: !!rec.groupLocked,
       claudeSessionId: resumeId, lastClaudeSessionId: resumeId, sessionTitle: resumeId ? rec.sessionTitle : null, hadPrompt: !!resumeId,
@@ -480,7 +483,46 @@ class SessionManager extends EventEmitter {
     return [...byName.values()]
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .slice(0, 50)
-      .map(({ titled, ...c }) => c);
+      .map(({ titled, ...c }) => ({ ...c, cwd: this._resumeDir(c.cwd, c.sessionId) || c.cwd }));
+  }
+
+  /**
+   * Where to resume conversation `sessionId`: the folder Satchel remembers for it (the last one
+   * Claude worked in) while that exists — else the folder the conversation was started in. A
+   * session that moved into a git worktree leaves a folder behind that is gone once the worktree
+   * is removed, while Claude keeps the transcript under the start folder. Null: neither exists.
+   */
+  _resumeDir(remembered, sessionId) {
+    const dir = remembered ? expandHome(remembered) : null;
+    if (dir && fs.existsSync(dir)) return dir;
+    const start = this._claudeStartDir(sessionId);
+    return start && fs.existsSync(start) ? start : null;
+  }
+
+  /** The folder a Claude conversation was started in, read from Claude's own transcript. */
+  _claudeStartDir(sessionId) {
+    if (!/^[\w-]{8,}$/.test(sessionId || '')) return null;
+    const configDirs = new Set((this.config.profiles || []).map((p) => p.env && p.env.CLAUDE_CONFIG_DIR).filter(Boolean).map(expandHome));
+    configDirs.add(path.join(os.homedir(), '.claude'));
+    for (const configDir of configDirs) {
+      const projects = path.join(configDir, 'projects');
+      let entries = [];
+      try { entries = fs.readdirSync(projects); } catch { continue; }
+      for (const project of entries) {
+        const file = path.join(projects, project, `${sessionId}.jsonl`);
+        if (!fs.existsSync(file)) continue;
+        // Transcripts run to megabytes; the folder is on one of the first records.
+        let head = '';
+        try {
+          const fd = fs.openSync(file, 'r');
+          try { const buf = Buffer.alloc(262144); head = buf.toString('utf8', 0, fs.readSync(fd, buf, 0, buf.length, 0)); } finally { fs.closeSync(fd); }
+        } catch { continue; }
+        const m = head.match(/"cwd":("(?:[^"\\]|\\.)*")/);
+        if (!m) continue;
+        try { return JSON.parse(m[1]); } catch { /* cut off mid-string */ }
+      }
+    }
+    return null;
   }
 
   get(id) { return this.sessions.get(id) || null; }

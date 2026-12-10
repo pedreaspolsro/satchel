@@ -385,6 +385,41 @@ test('resume launches `claude --resume` against the remembered session', () => {
   assert.equal(state.launched[3].command, 'claude --resume');
 });
 
+test('resume falls back to the folder the conversation started in when the remembered one is gone', () => {
+  const os = require('node:os'), fs = require('node:fs'), path = require('node:path');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'satchel-test-'));
+  try {
+    const repo = path.join(tmp, 'repo');
+    const gone = path.join(repo, '.claude', 'worktrees', 'removed');
+    const configDir = path.join(tmp, 'claude-co');
+    fs.mkdirSync(repo);
+    fs.mkdirSync(path.join(configDir, 'projects', 'P--repo'), { recursive: true });
+    const transcript = (id, cwd) => fs.writeFileSync(path.join(configDir, 'projects', 'P--repo', `${id}.jsonl`),
+      [{ type: 'custom-title', customTitle: 'docs' }, { type: 'user', cwd, message: {} }, { type: 'user', cwd: gone, message: {} }].map((r) => JSON.stringify(r)).join('\n'));
+    transcript('11111111-aaaa', repo);          // started in the repo, moved into a worktree later
+    transcript('22222222-bbbb', path.join(tmp, 'also-gone'));
+    const { mgr, state, config } = harness();
+    config.profiles[1].env.CLAUDE_CONFIG_DIR = configDir;
+    mgr.names['11111111-aaaa'] = { label: 'docs', group: 'Company', sessionTitle: 'docs', cwd: gone, updatedAt: 2 };
+    mgr.names['22222222-bbbb'] = { label: 'lost', group: 'Company', sessionTitle: 'lost', cwd: gone, updatedAt: 1 };
+    mgr.names['33333333-cccc'] = { label: 'here', group: 'Company', sessionTitle: 'here', cwd: tmp, updatedAt: 0 };
+    // the dialog is offered a folder that works
+    const offered = Object.fromEntries(mgr.resumeCandidates().map((c) => [c.name, c.cwd]));
+    assert.equal(offered.docs, repo);
+    assert.equal(offered.lost, gone, 'nothing better known: the remembered folder stays');
+    assert.equal(offered.here, tmp, 'an existing remembered folder is kept');
+    // launching with the stale folder (an older dialog, the CLI) or with none resumes in the start folder
+    const first = mgr.launch({ profileName: 'Claude company', label: 'docs', cwd: gone, resume: true });
+    assert.equal(state.launched[0].cwd, repo);
+    assert.equal(state.launched[0].command, "claude --resume '11111111-aaaa'");
+    assert.throws(() => mgr.launch({ profileName: 'Claude company', label: 'lost', resume: true }), /Folder does not exist/);
+    // a closed window whose folder is gone reopens in the start folder too
+    mgr.forget(first.id); // not open any more (an open conversation would come back as a plain shell)
+    mgr._reopen({ name: 'docs', profile: 'Claude company', cwd: gone, label: 'docs', group: 'Company', resumeId: '11111111-aaaa', claude: true, sessionTitle: 'docs', placement: null });
+    assert.equal(state.launched[1].cwd, repo);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
 test('resume refuses a session that is already open in a window', () => {
   const { mgr } = harness({
     windows: [{ id: 10, pid: 100, title: '✳ x' }],
