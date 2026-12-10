@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('satchel', {
   reopenClosed: invoke('sessions:reopenClosed'),
   newSession: invoke('ui:newSession'),
   newSessionDone: invoke('ui:newSessionDone'),
+  newSessionSize: invoke('ui:newSessionSize'),
   focus: invoke('sessions:focus'),
   rename: invoke('sessions:rename'),
   setGroup: invoke('sessions:setGroup'),

@@ -262,10 +262,15 @@ function debounce(fn, ms) {
 }
 
 // The shared "New session" dialog (Profile / Folder / Label), opened by "+ New" and Ctrl+N in both modes.
+const NEW_MIN_W = 400; // the "New session" dialog cannot get narrower than this
+
 function openNewSession() {
   if (newWin && !newWin.isDestroyed()) { newWin.show(); newWin.focus(); return; }
   const d = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
-  const w = 400, h = 248; // fits Profile / Folder / Label / Resume rows + error line + actions
+  // Wide enough for long folder paths, and resizable in width (remembered); the height follows
+  // the content (fitNewSession).
+  const saved = Number(store.loadState().newSessionWidth);
+  const w = Math.min(Math.max(NEW_MIN_W, Number.isFinite(saved) && saved ? saved : 640), d.workArea.width), h = 248;
   newWin = new BrowserWindow({
     width: w,
     height: h,
@@ -274,7 +279,8 @@ function openNewSession() {
     title: 'New session',
     icon: fs.existsSync(ICON) ? ICON : undefined,
     parent: win && !win.isDestroyed() ? win : undefined,
-    resizable: false,
+    resizable: true, // in width only: fitNewSession pins the height
+    minWidth: NEW_MIN_W,
     minimizable: false,
     maximizable: false,
     fullscreenable: false,
@@ -287,7 +293,27 @@ function openNewSession() {
   });
   newWin.loadFile(path.join(__dirname, '..', 'renderer', 'new.html'));
   newWin.once('ready-to-show', () => { newWin.show(); newWin.focus(); });
+  newWin.on('close', () => { // remember the width the user gave it
+    try { store.saveState({ ...store.loadState(), newSessionWidth: newWin.getSize()[0] }); } catch (e) { console.error('[satchel]', e.message); }
+  });
   newWin.on('closed', () => { newWin = null; });
+}
+
+/**
+ * The dialog reports the height of its content: an error message (a long path wraps over several
+ * lines) must not push the buttons out of a fixed-size window.
+ */
+function fitNewSession(height) {
+  if (!newWin || newWin.isDestroyed() || !Number.isFinite(height)) return;
+  const [cw, ch] = newWin.getContentSize();
+  const want = Math.max(120, Math.min(600, Math.ceil(height)));
+  const frame = newWin.getSize()[1] - ch; // title bar + borders
+  // The user resizes the width only: min and max height are both the height of the content.
+  newWin.setMinimumSize(NEW_MIN_W, 0);
+  newWin.setMaximumSize(10000, 10000);
+  if (want !== ch) newWin.setContentSize(cw, want);
+  newWin.setMinimumSize(NEW_MIN_W, want + frame);
+  newWin.setMaximumSize(10000, want + frame);
 }
 
 function closeNewSession() {
@@ -571,6 +597,7 @@ function registerIpc() {
   h('sessions:reopenClosed', () => reopenClosed());
   h('ui:newSession', () => openNewSession());
   h('ui:newSessionDone', () => closeNewSession());
+  h('ui:newSessionSize', (height) => fitNewSession(height));
   h('sessions:focus', (id) => manager.focus(id));
   h('sessions:rename', (id, label) => manager.rename(id, label));
   h('sessions:setGroup', (id, group) => manager.setGroup(id, group));

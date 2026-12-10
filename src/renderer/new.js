@@ -84,6 +84,12 @@
     $('#f').addEventListener('submit', (e) => { e.preventDefault(); launch(); });
     $('#cancel').addEventListener('click', () => api.newSessionDone());
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape') api.newSessionDone(); });
+    // The window follows the form's height, so an error message never covers or pushes out the buttons.
+    const fit = () => {
+      const pad = parseFloat(getComputedStyle(document.body).paddingTop) + parseFloat(getComputedStyle(document.body).paddingBottom);
+      api.newSessionSize($('#f').getBoundingClientRect().height + pad).catch(() => {});
+    };
+    new ResizeObserver(fit).observe($('#f'));
     $('#label').focus();
   }
 
