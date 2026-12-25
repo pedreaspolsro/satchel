@@ -10,6 +10,7 @@ const { EventEmitter } = require('events');
 const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
+const { StringDecoder } = require('string_decoder');
 const path = require('path');
 const { isAlive, expandHome, statusFromTitle, cleanTitle, gridLayout, cascadeLayout } = require('./util');
 const { EVENTS_FILE } = require('./config');
@@ -64,6 +65,34 @@ function withResume(command, ref) {
   const base = cmd || 'claude';
   if (/(^|\s)(--resume|-r|--continue|-c)(\s|=|$)/.test(base)) return base;
   return `claude --resume${ref ? ` ${shellQuote(ref)}` : ''}${base.slice('claude'.length)}`;
+}
+
+/** Do two folder paths, as typed or remembered, name the same folder? */
+function sameDir(a, b) {
+  return !!a && !!b && path.resolve(expandHome(a)).toLowerCase() === path.resolve(expandHome(b)).toLowerCase();
+}
+
+/**
+ * The first `cwd` in a Claude transcript. Read in pieces: transcripts run to megabytes and the folder
+ * is usually near the top, but a first message with pasted images can put megabytes in front of it.
+ */
+function firstCwd(file) {
+  const LIMIT = 64 * 1024 * 1024, OVERLAP = 65536; // overlap: a match may span two pieces
+  const fd = fs.openSync(file, 'r');
+  try {
+    const buf = Buffer.alloc(1024 * 1024);
+    const decoder = new StringDecoder('utf8');
+    let text = '';
+    for (let pos = 0; pos < LIMIT;) {
+      const n = fs.readSync(fd, buf, 0, buf.length, pos);
+      if (!n) return null;
+      pos += n;
+      text = text.slice(-OVERLAP) + decoder.write(buf.subarray(0, n));
+      const m = text.match(/"cwd":("(?:[^"\\]|\\.)+")/);
+      if (m) return JSON.parse(m[1]);
+    }
+    return null;
+  } finally { fs.closeSync(fd); }
 }
 
 class SessionManager extends EventEmitter {
@@ -298,7 +327,9 @@ class SessionManager extends EventEmitter {
       command = withSessionName(command, label);
     }
     let want = cwd || (target && target.cwd) || '';
-    if (target) want = this._resumeDir(want, target.sessionId) || want;
+    // Only the remembered folder may be stood in for; one the user typed must exist, or a typo would
+    // quietly resume the conversation somewhere else.
+    if (target && (!cwd || sameDir(cwd, target.cwd))) want = this._resumeDir(target.cwd, target.sessionId) || want;
     const dir = expandHome(want || p.cwd || '~');
     if (!fs.existsSync(dir)) throw new Error(`Folder does not exist: ${dir}`);
     const s = this._spawn(p, dir, label, command, {
@@ -483,7 +514,13 @@ class SessionManager extends EventEmitter {
     return [...byName.values()]
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .slice(0, 50)
-      .map(({ titled, ...c }) => ({ ...c, cwd: this._resumeDir(c.cwd, c.sessionId) || c.cwd }));
+      .map(({ titled, ...c }) => c);
+  }
+
+  /** The folder to offer for one picked suggestion (too much disk work to do for the whole list). */
+  resumeFolder(sessionId) {
+    const r = this.names[sessionId];
+    return r ? this._resumeDir(r.cwd, sessionId) || r.cwd || null : null;
   }
 
   /**
@@ -511,15 +548,7 @@ class SessionManager extends EventEmitter {
       for (const project of entries) {
         const file = path.join(projects, project, `${sessionId}.jsonl`);
         if (!fs.existsSync(file)) continue;
-        // Transcripts run to megabytes; the folder is on one of the first records.
-        let head = '';
-        try {
-          const fd = fs.openSync(file, 'r');
-          try { const buf = Buffer.alloc(262144); head = buf.toString('utf8', 0, fs.readSync(fd, buf, 0, buf.length, 0)); } finally { fs.closeSync(fd); }
-        } catch { continue; }
-        const m = head.match(/"cwd":("(?:[^"\\]|\\.)*")/);
-        if (!m) continue;
-        try { return JSON.parse(m[1]); } catch { /* cut off mid-string */ }
+        try { const dir = firstCwd(file); if (dir) return dir; } catch { /* unreadable: try the next one */ }
       }
     }
     return null;

@@ -403,20 +403,29 @@ test('resume falls back to the folder the conversation started in when the remem
     mgr.names['11111111-aaaa'] = { label: 'docs', group: 'Company', sessionTitle: 'docs', cwd: gone, updatedAt: 2 };
     mgr.names['22222222-bbbb'] = { label: 'lost', group: 'Company', sessionTitle: 'lost', cwd: gone, updatedAt: 1 };
     mgr.names['33333333-cccc'] = { label: 'here', group: 'Company', sessionTitle: 'here', cwd: tmp, updatedAt: 0 };
-    // the dialog is offered a folder that works
-    const offered = Object.fromEntries(mgr.resumeCandidates().map((c) => [c.name, c.cwd]));
+    // picking a suggestion offers a folder that works
+    const offered = Object.fromEntries(mgr.resumeCandidates().map((c) => [c.name, mgr.resumeFolder(c.sessionId)]));
     assert.equal(offered.docs, repo);
     assert.equal(offered.lost, gone, 'nothing better known: the remembered folder stays');
     assert.equal(offered.here, tmp, 'an existing remembered folder is kept');
-    // launching with the stale folder (an older dialog, the CLI) or with none resumes in the start folder
+    // a folder the user typed is never replaced behind their back
+    assert.throws(() => mgr.launch({ profileName: 'Claude company', label: 'docs', cwd: path.join(tmp, 'typo'), resume: true }), /Folder does not exist: .*typo/);
+    assert.equal(state.launched.length, 0);
+    // launching with the stale remembered folder resumes in the start folder
     const first = mgr.launch({ profileName: 'Claude company', label: 'docs', cwd: gone, resume: true });
     assert.equal(state.launched[0].cwd, repo);
+    assert.equal(first.cwd, repo, 'the dialog remembers the folder really used');
     assert.equal(state.launched[0].command, "claude --resume '11111111-aaaa'");
     assert.throws(() => mgr.launch({ profileName: 'Claude company', label: 'lost', resume: true }), /Folder does not exist/);
     // a closed window whose folder is gone reopens in the start folder too
     mgr.forget(first.id); // not open any more (an open conversation would come back as a plain shell)
     mgr._reopen({ name: 'docs', profile: 'Claude company', cwd: gone, label: 'docs', group: 'Company', resumeId: '11111111-aaaa', claude: true, sessionTitle: 'docs', placement: null });
     assert.equal(state.launched[1].cwd, repo);
+    // a first message with a big pasted image pushes the folder megabytes down, across read boundaries
+    for (const size of [300 * 1024, 1024 * 1024 - 60, 3 * 1024 * 1024]) {
+      fs.writeFileSync(path.join(configDir, 'projects', 'P--repo', '44444444-dddd.jsonl'), JSON.stringify({ type: 'user', message: { data: 'A'.repeat(size) }, cwd: repo }));
+      assert.equal(mgr._claudeStartDir('44444444-dddd'), repo, `image of ${size}`);
+    }
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 

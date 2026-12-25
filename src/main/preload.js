@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('satchel', {
   getSessions: invoke('sessions:get'),
   launch: invoke('sessions:launch'),
   resumeCandidates: invoke('sessions:resumeCandidates'),
+  resumeFolder: invoke('sessions:resumeFolder'),
   activeProfile: invoke('sessions:activeProfile'),
   reopenClosed: invoke('sessions:reopenClosed'),
   newSession: invoke('ui:newSession'),

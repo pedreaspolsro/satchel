@@ -293,7 +293,11 @@ function openNewSession() {
   });
   newWin.loadFile(path.join(__dirname, '..', 'renderer', 'new.html'));
   newWin.once('ready-to-show', () => { newWin.show(); newWin.focus(); });
-  newWin.on('close', () => { // remember the width the user gave it
+  // Remember the width only if the user changed it: it may have been cut down to fit this display.
+  let resized = false;
+  newWin.on('will-resize', () => { resized = true; }); // user resizes only, not setContentSize
+  newWin.on('close', () => {
+    if (!resized) return;
     try { store.saveState({ ...store.loadState(), newSessionWidth: newWin.getSize()[0] }); } catch (e) { console.error('[satchel]', e.message); }
   });
   newWin.on('closed', () => { newWin = null; });
@@ -314,6 +318,12 @@ function fitNewSession(height) {
   if (want !== ch) newWin.setContentSize(cw, want);
   newWin.setMinimumSize(NEW_MIN_W, want + frame);
   newWin.setMaximumSize(10000, want + frame);
+  if (want <= ch) return;
+  // It grew downwards: keep the buttons above the bottom edge of the screen.
+  const b = newWin.getBounds();
+  const area = screen.getDisplayMatching(b).workArea;
+  const y = Math.max(area.y, Math.min(b.y, area.y + area.height - b.height - 8));
+  if (y !== b.y) newWin.setPosition(b.x, y);
 }
 
 function closeNewSession() {
@@ -593,6 +603,7 @@ function registerIpc() {
   h('sessions:get', () => manager.snapshot());
   h('sessions:launch', (req) => manager.launch(req));
   h('sessions:resumeCandidates', () => manager.resumeCandidates());
+  h('sessions:resumeFolder', (sessionId) => manager.resumeFolder(sessionId));
   h('sessions:activeProfile', () => manager.activeProfile());
   h('sessions:reopenClosed', () => reopenClosed());
   h('ui:newSession', () => openNewSession());
